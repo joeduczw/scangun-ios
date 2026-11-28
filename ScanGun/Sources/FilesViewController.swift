@@ -913,9 +913,12 @@ extension FilesViewController: UITableViewDataSource, UITableViewDelegate {
     }
 
     /// 文件明细浏览：深色底列表，逐条显示「序号. 条码 → 商品代码 颜色 尺码」
-    /// （商品信息绿色显示，与扫描历史页一致；无商品信息的记录只显示条码；只读不影响发送流程）
+    /// （商品信息绿色显示，与扫描历史页一致；无商品信息的记录只显示条码；
+    /// 长按可删行，发送任务进行中/暂停中禁止删除，避免与断点续发冲突）
     private func showFileDetail(_ f: ScanStorage.StoredFile) {
-        present(FileDetailViewController(file: f), animated: true)
+        let vc = FileDetailViewController(file: f, canDelete: !(sending || mode != .none))
+        vc.onChanged = { [weak self] in self?.reload() }
+        present(vc, animated: true)
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -971,15 +974,24 @@ extension FilesViewController: UITableViewDataSource, UITableViewDelegate {
 
 /// 文件明细浏览页（对齐安卓 showFileDetail）：
 /// 深色底列表逐条显示「序号. 条码 → 商品代码 颜色 尺码」（商品信息绿字），
-/// 无商品信息的记录（未开验证时存的旧档）只显示「序号. 条码」；只读浏览
+/// 无商品信息的记录（未开验证时存的旧档）只显示「序号. 条码」；
+/// 长按记录行可删除该行（发送任务进行中不可删），文件删空自动删除文件
 class FileDetailViewController: UIViewController {
 
     private let file: ScanStorage.StoredFile
     private var entries: [ScanStorage.Entry] = []
     private let tableView = UITableView()
+    private let titleLabel = UILabel()
+    /// 是否允许删行（发送任务进行中/暂停中为 false）
+    private let canDelete: Bool
+    /// 删行后回调（文件列表刷新状态）
+    var onChanged: (() -> Void)?
+    /// 确认框存续期间高亮的行号
+    private var highlightRow: Int?
 
-    init(file: ScanStorage.StoredFile) {
+    init(file: ScanStorage.StoredFile, canDelete: Bool) {
         self.file = file
+        self.canDelete = canDelete
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
     }
@@ -1009,7 +1021,7 @@ class FileDetailViewController: UIViewController {
             titleRow.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             titleRow.heightAnchor.constraint(equalToConstant: 40)
         ])
-        let title = UILabel()
+        let title = titleLabel
         title.text = "\(file.name)（\(entries.count) 条）"
         title.font = .boldSystemFont(ofSize: 16)
         title.textColor = .white
@@ -1034,6 +1046,11 @@ class FileDetailViewController: UIViewController {
         tableView.separatorColor = UIColor(white: 0.25, alpha: 1)
         tableView.rowHeight = 46
         tableView.translatesAutoresizingMaskIntoConstraints = false
+        // 长按删除该行
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(rowLongPressed(_:)))
+        lp.minimumPressDuration = 0.5
+        lp.delegate = self
+        tableView.addGestureRecognizer(lp)
         view.addSubview(tableView)
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 8),
@@ -1044,6 +1061,58 @@ class FileDetailViewController: UIViewController {
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
+
+    /// 长按记录行：该行高亮并弹出删除确认框（框内显示条码+商品信息）
+    @objc private func rowLongPressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, highlightRow == nil,
+              let ip = tableView.indexPathForRow(at: g.location(in: tableView)),
+              ip.row < entries.count else { return }
+        guard canDelete else {
+            CenterToast.show("发送任务进行中/暂停中，暂不能删除（先完成或退出任务）")
+            return
+        }
+        let index = ip.row
+        let e = entries[index]
+        highlightRow = index
+        tableView.reloadData()
+
+        var info = "条码：\(e.code)"
+        if !e.product.isEmpty { info += "\n商品：\(e.product)" }
+        let a = UIAlertController(title: "删除该条记录", message: "\(info)\n\n将从文件中删除，确定？",
+                                  preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+            self?.doDelete(index)
+        })
+        a.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.highlightRow = nil
+            self?.tableView.reloadData()
+        })
+        present(a, animated: true)
+    }
+
+    /// 删行后刷新标题条数与列表；文件删空则自动删除（含进度记录）并关闭
+    private func doDelete(_ index: Int) {
+        let left = ScanStorage.removeLineAt(file.url, index: index)
+        onChanged?()
+        highlightRow = nil
+        if left < 0 {
+            CenterToast.show("文件已删空，自动删除")
+            dismiss(animated: true)
+            return
+        }
+        entries = ScanStorage.readEntries(file.url)
+        titleLabel.text = "\(file.name)（\(entries.count) 条）"
+        tableView.reloadData()
+        CenterToast.show("已删除（剩余 \(left) 条）")
+    }
+}
+
+/// 允许长按手势与滚动/点击手势共存
+extension FileDetailViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
 }
 
 extension FileDetailViewController: UITableViewDataSource {
@@ -1055,7 +1124,8 @@ extension FileDetailViewController: UITableViewDataSource {
         let cell = tableView.dequeueReusableCell(withIdentifier: "detailCell")
             ?? UITableViewCell(style: .default, reuseIdentifier: "detailCell")
         let e = entries[indexPath.row]
-        cell.backgroundColor = UIColor(hex: 0x2A2A2A)
+        cell.backgroundColor = (indexPath.row == highlightRow)
+            ? UIColor(hex: 0x4A6572) : UIColor(hex: 0x2A2A2A)
         cell.selectionStyle = .none
         cell.textLabel?.font = .systemFont(ofSize: 13)
         if e.product.isEmpty {

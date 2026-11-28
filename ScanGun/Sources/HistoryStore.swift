@@ -16,7 +16,7 @@ final class HistoryStore {
 
     /// product：商品信息三项「商品代码|颜色|尺码」（商品验证完整匹配通过的记录携带，| 分隔）；
     /// 空串=无商品信息（未开验证/验证失败），旧记录默认空串，显示时跳过不报错
-    struct Item {
+    struct Item: Equatable {
         let msgId: String
         let content: String
         let time: String
@@ -65,6 +65,16 @@ final class HistoryStore {
         defer { lock.unlock() }
         guard let idx = items.firstIndex(where: { $0.status == .stored }) else { return nil }
         return items.remove(at: idx)
+    }
+
+    /// 删除指定历史条目（扫描历史长按删除）；条目已变化（如状态刚更新）返回 false
+    @discardableResult
+    func remove(_ item: Item) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let idx = items.firstIndex(of: item) else { return false }
+        items.remove(at: idx)
+        return true
     }
 
     /// 更新指定消息的状态；返回是否更新成功

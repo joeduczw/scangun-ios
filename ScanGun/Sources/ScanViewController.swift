@@ -559,7 +559,14 @@ class ScanViewController: UIViewController, ConnListener {
     }
 
     @objc private func historyTapped() {
-        present(HistoryViewController(), animated: true)
+        let vc = HistoryViewController()
+        // 扫描历史长按删除「已存储」记录：本次计数同步-1（已存储计数随活动文件行数自动-1）
+        vc.onStoredDeleted = { [weak self] in
+            guard let self = self else { return }
+            if self.cntTotal > 0 { self.cntTotal -= 1 }
+            self.renderStats()
+        }
+        present(vc, animated: true)
     }
 
     @objc private func sendFilesTapped() {

@@ -87,6 +87,47 @@ enum ScanStorage {
         return removed.components(separatedBy: "|").first ?? removed
     }
 
+    /// 从当前活动文件中移除一条与 code+product 匹配的行（扫描历史长按删除联动，
+    /// 避免结束时把已删记录存档）。先按「条码+商品三项代码」精确匹配，找不到再按条码兜底；
+    /// 同条码多行时移除最后一行。无活动文件/无匹配行（记录所属文件已存档）返回 false
+    static func removeLineCurrent(code: String, product: String) -> Bool {
+        guard let name = UserDefaults.standard.string(forKey: keyCurrent) else { return false }
+        let url = dir.appendingPathComponent(name)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        var lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
+        let prodParts = product.components(separatedBy: "|").filter { !$0.isEmpty }
+        func strict(_ l: String) -> Bool {
+            let parts = l.components(separatedBy: "|")
+            guard parts.first == code else { return false }
+            if prodParts.isEmpty { return parts.count == 1 }
+            return parts.count >= 4 && Array(parts[1...3]) == prodParts
+        }
+        guard let idx = lines.lastIndex(where: strict)
+                ?? lines.lastIndex(where: { $0.components(separatedBy: "|").first == code }) else { return false }
+        lines.remove(at: idx)
+        let newText = lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
+        try? newText.write(to: url, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    /// 删除存储文件第 index 行（文件明细长按删除），自动调整断点续发进度：
+    /// 删的是已发送前缀内的行则进度-1（续发不错行）。文件删空则连同进度记录删除。
+    /// 返回删除后的总条数（文件已删空返回 -1）
+    static func removeLineAt(_ url: URL, index: Int) -> Int {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return 0 }
+        var lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
+        guard index >= 0 && index < lines.count else { return lines.count }
+        let sent = readProgress(url.lastPathComponent)
+        lines.remove(at: index)
+        guard !lines.isEmpty else {
+            delete(url)
+            return -1
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+        saveProgress(url, sent: min(index < sent ? sent - 1 : sent, lines.count))
+        return lines.count
+    }
+
     /// 存档条目：code=条码，product=商品信息（"代码 颜色 尺码" 空格连接，无商品信息为空串）
     struct Entry {
         let code: String

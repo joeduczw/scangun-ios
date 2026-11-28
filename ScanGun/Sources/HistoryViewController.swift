@@ -8,6 +8,12 @@ class HistoryViewController: UIViewController {
     private let tableView = UITableView()
     private var refreshTimer: Timer?
 
+    /// 删除了「已存储」记录并成功从活动文件删行时回调（主界面据此本次计数-1）
+    var onStoredDeleted: (() -> Void)?
+    /// 确认框存续期间高亮的记录（自动刷新重建 cell 时保持高亮）
+    private var highlightItem: HistoryStore.Item?
+    private var alertShowing = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(hex: 0x121212)
@@ -76,6 +82,11 @@ class HistoryViewController: UIViewController {
         tableView.separatorColor = UIColor(white: 0.25, alpha: 1)
         tableView.rowHeight = 46
         tableView.translatesAutoresizingMaskIntoConstraints = false
+        // 长按删除单条记录
+        let lp = UILongPressGestureRecognizer(target: self, action: #selector(rowLongPressed(_:)))
+        lp.minimumPressDuration = 0.5
+        lp.delegate = self
+        tableView.addGestureRecognizer(lp)
         view.addSubview(tableView)
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 8),
@@ -88,7 +99,59 @@ class HistoryViewController: UIViewController {
     private func startRefresh() {
         refreshTimer?.invalidate()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.tableView.reloadData()
+            // 确认框显示期间不刷新：保持选中高亮与行位置稳定
+            guard let self = self, !self.alertShowing else { return }
+            self.tableView.reloadData()
+        }
+    }
+
+    /// 长按记录行：该行高亮并弹出删除确认框（框内显示条码+商品信息）
+    @objc private func rowLongPressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, !alertShowing,
+              let ip = tableView.indexPathForRow(at: g.location(in: tableView)) else { return }
+        let items = HistoryStore.shared.snapshot()
+        guard ip.row < items.count else { return }
+        let item = items[ip.row]
+        highlightItem = item
+        tableView.reloadData()
+
+        var info = "条码：\(item.content)"
+        let prod = item.product.replacingOccurrences(of: "|", with: " ")
+        if !prod.isEmpty { info += "\n商品：\(prod)" }
+        let stored = item.status == .stored
+        let msg = stored
+            ? "\(info)\n\n删除后：历史移除该条，并从当前存储文件移除对应行（本次计数-1）。\n若该记录所属文件已存档，则仅删除历史行。"
+            : "\(info)\n\n仅删除该条历史记录（不影响统计计数）。"
+        let a = UIAlertController(title: "删除该条记录", message: msg, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in self?.doDelete(item) })
+        a.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in self?.endHighlight() })
+        alertShowing = true
+        present(a, animated: true)
+    }
+
+    private func endHighlight() {
+        highlightItem = nil
+        alertShowing = false
+        tableView.reloadData()
+    }
+
+    /// 已存储记录：联动从活动文件删行（已存储计数随文件行数-1）并回调主界面本次计数-1；
+    /// 行不在活动文件（已存档）或其他状态记录：仅删历史行，不动计数
+    private func doDelete(_ item: HistoryStore.Item) {
+        defer { endHighlight() }
+        guard HistoryStore.shared.remove(item) else {
+            CenterToast.show("记录已变化，未删除")
+            return
+        }
+        guard item.status == .stored else {
+            CenterToast.show("已删除")
+            return
+        }
+        if ScanStorage.removeLineCurrent(code: item.content, product: item.product) {
+            onStoredDeleted?()
+            CenterToast.show("已删除（存储文件与计数已同步）")
+        } else {
+            CenterToast.show("已删除（该记录所属文件已存档，仅删历史）")
         }
     }
 
@@ -163,8 +226,17 @@ extension HistoryViewController: UITableViewDataSource, UITableViewDelegate {
         }
         cell.textLabel?.adjustsFontSizeToFitWidth = true
         cell.textLabel?.minimumScaleFactor = 0.55
-        cell.backgroundColor = UIColor(hex: 0x2A2A2A)
+        cell.backgroundColor = (it == highlightItem)
+            ? UIColor(hex: 0x4A6572) : UIColor(hex: 0x2A2A2A)
         cell.selectionStyle = .none
         return cell
+    }
+}
+
+/// 允许长按手势与滚动/点击手势共存
+extension HistoryViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
     }
 }
