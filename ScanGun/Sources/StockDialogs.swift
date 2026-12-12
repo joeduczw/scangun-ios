@@ -135,6 +135,8 @@ final class SalesDetailViewController: CardViewController {
         setTitle("销售记录　　\(spdm)　　\(store)")
     }
 
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         msg.textAlignment = .center
@@ -217,6 +219,8 @@ final class TicketDetailViewController: CardViewController {
         super.init(cardHeight: UIScreen.main.bounds.height * 0.75)
         setTitle("小票详情")
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -305,6 +309,8 @@ final class StockManualViewController: CardViewController, UITextFieldDelegate,
         super.init(cardHeight: 160, topAligned: true)
         setTitle("手动查询库存")
     }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func viewDidLoad() {
         super.viewDidLoad()

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// 单据生成网络模块（对齐安卓 BillApi）：
 /// - 地址与商品验证共用（内部 192.168.1.179:<端口> / 外部 www.joedu.vip:<端口>，端口用配对页「商品验证端口」配置）
