@@ -347,18 +347,23 @@ final class StockTableView: UIView {
         }
         ctx.restoreGState()
 
-        // 单元格边线：1 物理像素黑色实线
+        // 单元格边线：逐个单元格画外框（1 物理像素黑色实线）。
+        // 不能画整行整列的通线：跨行合并的单元格内部不能有横线
         let sx = colX.map { snap($0) }
         let sy = rowY.map { snap($0) }
         let lines = UIBezierPath()
         lines.lineWidth = px
-        for c in 0...nc {
-            lines.move(to: CGPoint(x: sx[c], y: sy[0]))
-            lines.addLine(to: CGPoint(x: sx[c], y: sy[nr]))
-        }
-        for r in 0...nr {
-            lines.move(to: CGPoint(x: sx[0], y: sy[r]))
-            lines.addLine(to: CGPoint(x: sx[nc], y: sy[r]))
+        for r in 0..<nr {
+            for c in 0..<nc {
+                guard let cell = grid[r][c], r + cell.rowSpan <= nr, c + cell.colSpan <= nc else { continue }
+                let rc = CGRect(x: sx[c], y: sy[r],
+                                width: sx[c + cell.colSpan] - sx[c], height: sy[r + cell.rowSpan] - sy[r])
+                lines.move(to: CGPoint(x: rc.minX, y: rc.minY))
+                lines.addLine(to: CGPoint(x: rc.maxX, y: rc.minY))
+                lines.addLine(to: CGPoint(x: rc.maxX, y: rc.maxY))
+                lines.addLine(to: CGPoint(x: rc.minX, y: rc.maxY))
+                lines.close()
+            }
         }
         StockTableView.C_TEXT.setStroke()
         lines.stroke()
