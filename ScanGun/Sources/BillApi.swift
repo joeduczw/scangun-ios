@@ -233,4 +233,191 @@ enum BillApi {
                   gg2mc: obj["gg2mc"] as? String ?? ""), nil)
         }
     }
+
+    // MARK: - 扫描查库存（对齐安卓版查库存界面）
+
+    /// 销存表的一行（一个颜色在一个仓库）：sizes 与 Stock.sizes 顺序对应；first=该颜色首行；
+    /// ckdm=仓库代码（查销售明细用）
+    struct StockRow {
+        let color: String, store: String, sizes: [Int], total: Int, sales: Int
+        let first: Bool, colorRows: Int, ckdm: String
+    }
+
+    /// 销存表：sizes=尺码列顺序；price=零售价（nil=不显示）；rows 为空=该货号无库存数据
+    struct Stock {
+        let spdm: String, spmc: String, category: String
+        let price: Float?
+        let special: Bool
+        let sizes: [String], rows: [StockRow]
+        let totSizes: [Int], total: Int, salesTotal: Int
+    }
+
+    /// 商品图片：id 用于取图（stockImage），title=文件名（不含扩展名）
+    struct StockImg { let id: String, title: String }
+
+    /// 销售记录的一行：qty 为空串=未知
+    struct SalesRow { let date: String, bill: String, qty: String, vipCard: String, vipName: String, phone: String }
+
+    /// 小票详情表格：cols=表头（空=无表头行）；rows 每行为与 cols 等长的单元格
+    struct TicketTable { let cols: [String], rows: [[TicketCell]] }
+
+    /// 小票详情单元格：color 为 nil=默认黑色
+    struct TicketCell { let text: String, color: UIColor?, bold: Bool }
+
+    /// 小票详情：main=主表（表头 10 列 + 一行数据）与支付方式表（表头 2 列）并排合成的 12 列表
+    struct Ticket { let title: String, main: TicketTable, detailTitle: String, detail: TicketTable }
+
+    /// JSON 值转文字（数字、布尔按字符串读）
+    private static func str(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    /// JSON 值转整数（容错：数字或数字字符串）
+    private static func int(_ v: Any?) -> Int {
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(Double(s) ?? 0) ?? 0 }
+        return 0
+    }
+
+    /// #rrggbb → 颜色；空串或无法解析返回 nil（默认黑色）
+    private static func parseColor(_ hex: String) -> UIColor? {
+        guard hex.hasPrefix("#"), hex.count == 7, let v = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        return UIColor(red: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                       blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
+
+    /// 查销存：bc=条码 或 spdm=商品代码（二选一，spdm 优先）；失败回调错误信息
+    static func spStock(bc: String?, spdm: String?, cb: @escaping (Stock?, String?) -> Void) {
+        var p: [String: String] = [:]
+        if let s = spdm, !s.isEmpty { p["spdm"] = s } else { p["bc"] = bc ?? "" }
+        post(action: "sp_stock", params: p, noRoleLimit: true) { obj in
+            guard let obj = obj else { cb(nil, "网络异常，无法连接服务器"); return }
+            guard obj["success"] as? Bool == true else {
+                cb(nil, (obj["message"] as? String) ?? "查询失败"); return
+            }
+            func ints(_ key: String) -> [Int] {
+                ((obj[key] as? [Any]) ?? []).map { int($0) }
+            }
+            var rows: [StockRow] = []
+            for case let o as [String: Any] in (obj["rows"] as? [Any]) ?? [] {
+                rows.append(StockRow(color: str(o["color"]), store: str(o["store"]),
+                                     sizes: ((o["sizes"] as? [Any]) ?? []).map { int($0) },
+                                     total: int(o["total"]), sales: int(o["sales"]),
+                                     first: (o["first"] as? Bool) ?? false,
+                                     colorRows: int(o["color_rows"]), ckdm: str(o["ckdm"])))
+            }
+            let price: Float? = (obj["price"] is NSNull) ? nil : (obj["price"] as? NSNumber)?.floatValue
+            cb(Stock(spdm: str(obj["spdm"]), spmc: str(obj["spmc"]), category: str(obj["category"]),
+                     price: price, special: (obj["special"] as? Bool) ?? false,
+                     sizes: ((obj["sizes"] as? [Any]) ?? []).map { str($0) },
+                     rows: rows, totSizes: ints("tot_sizes"), total: int(obj["total"]),
+                     salesTotal: int(obj["sales_total"])), nil)
+        }
+    }
+
+    /// 销售记录：某商品在某仓库的小票明细（按日期倒序最多 1000 条）；失败回调错误信息
+    static func spSalesDetail(spdm: String, ckdm: String, cb: @escaping ([SalesRow]?, String?) -> Void) {
+        post(action: "sp_sales_detail", params: ["spdm": spdm, "ckdm": ckdm], noRoleLimit: true) { obj in
+            guard let obj = obj else { cb(nil, "网络异常，无法连接服务器"); return }
+            guard obj["success"] as? Bool == true else {
+                cb(nil, (obj["message"] as? String) ?? "查询失败"); return
+            }
+            var list: [SalesRow] = []
+            for case let o as [String: Any] in (obj["rows"] as? [Any]) ?? [] {
+                list.append(SalesRow(date: str(o["date"]), bill: str(o["bill"]), qty: str(o["qty"]),
+                                     vipCard: str(o["vip_card"]), vipName: str(o["vip_name"]),
+                                     phone: str(o["phone"])))
+            }
+            cb(list, nil)
+        }
+    }
+
+    /// 小票详情：小票号 → 主信息/支付方式（并排的两列标签-值表）+ 商品明细表；失败回调错误信息
+    static func spTicket(bill: String, cb: @escaping (Ticket?, String?) -> Void) {
+        post(action: "sp_ticket", params: ["bill": bill], noRoleLimit: true) { obj in
+            guard let obj = obj else { cb(nil, "网络异常，无法连接服务器"); return }
+            guard obj["success"] as? Bool == true else {
+                cb(nil, (obj["message"] as? String) ?? "查询失败"); return
+            }
+            func table(_ key: String) -> TicketTable? {
+                guard let t = obj[key] as? [String: Any],
+                      let cols = t["columns"] as? [Any] else { return nil }
+                var rows: [[TicketCell]] = []
+                for item in (t["rows"] as? [Any]) ?? [] {
+                    guard let r = item as? [Any] else { continue }
+                    var cells: [TicketCell] = []
+                    for c in r {
+                        guard let arr = c as? [Any] else {
+                            cells.append(TicketCell(text: "", color: nil, bold: false)); continue
+                        }
+                        cells.append(TicketCell(text: str(arr.first),
+                                               color: parseColor(arr.count > 1 ? str(arr[1]) : ""),
+                                               bold: arr.count > 2 && int(arr[2]) != 0))
+                    }
+                    rows.append(cells)
+                }
+                return TicketTable(cols: cols.map { str($0) }, rows: rows)
+            }
+            let main = table("main")
+            let pay = table("payments")
+            // 严格照网页：主表（表头 10 列 + 一行数据）与支付方式表（表头 2 列）并排，
+            // 两张表的表头行对齐，没有数据的一侧留空
+            var head: [[TicketCell]] = []
+            let mc = main?.cols ?? []
+            let pc = pay?.cols ?? []
+            if !mc.isEmpty || !pc.isEmpty {
+                let blank = TicketCell(text: "", color: nil, bold: false)
+                head.append((mc + pc).map { TicketCell(text: $0, color: nil, bold: true) })
+                let a = main?.rows ?? []
+                let b = pay?.rows ?? []
+                for i in 0..<max(a.count, b.count) {
+                    let ra = i < a.count ? a[i] : []
+                    let rb = i < b.count ? b[i] : []
+                    head.append(ra + Array(repeating: blank, count: max(0, mc.count - ra.count))
+                                + rb + Array(repeating: blank, count: max(0, pc.count - rb.count)))
+                }
+            }
+            cb(Ticket(title: str(obj["title"]), main: TicketTable(cols: [], rows: head),
+                      detailTitle: str(obj["detail_title"]),
+                      detail: table("detail") ?? TicketTable(cols: [], rows: [])), nil)
+        }
+    }
+
+    /// 商品图片列表（文件名包含商品代码）；失败回调错误信息
+    static func spImages(spdm: String, cb: @escaping ([StockImg]?, String?) -> Void) {
+        post(action: "sp_images", params: ["spdm": spdm], noRoleLimit: true) { obj in
+            guard let obj = obj else { cb(nil, "网络异常，无法连接服务器"); return }
+            guard obj["success"] as? Bool == true else {
+                cb(nil, (obj["message"] as? String) ?? "获取图片失败"); return
+            }
+            var list: [StockImg] = []
+            for case let o as [String: Any] in (obj["images"] as? [Any]) ?? [] {
+                list.append(StockImg(id: str(o["id"]), title: str(o["title"])))
+            }
+            cb(list, nil)
+        }
+    }
+
+    /// 取商品图片（内外网自动切换，失败回调 nil）
+    static func stockImage(id: String, cb: @escaping (UIImage?) -> Void) {
+        func go(outer: Bool, allowFallback: Bool) {
+            let q = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
+            guard let u = URL(string: url(outer: outer, action: "sp_img") + "&id=" + q) else {
+                DispatchQueue.main.async { cb(nil) }; return
+            }
+            session.dataTask(with: u) { data, resp, _ in
+                let ok = (resp as? HTTPURLResponse).map { $0.statusCode < 400 } ?? false
+                if let d = data, ok, let img = UIImage(data: d) {
+                    DispatchQueue.main.async { cb(img) }
+                } else if allowFallback {
+                    go(outer: !outer, allowFallback: false)
+                } else {
+                    DispatchQueue.main.async { cb(nil) }
+                }
+            }.resume()
+        }
+        go(outer: !onInnerNetwork(), allowFallback: true)
+    }
 }

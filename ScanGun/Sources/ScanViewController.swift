@@ -11,6 +11,7 @@ class ScanViewController: UIViewController, ConnListener {
 
     // MARK: - UI
     private let banner = UILabel()
+    private let stockBtn = UIButton(type: .system)
     private let storageBtn = UIButton(type: .system)
     private let undoBtn = UIButton(type: .system)
     private let finishBtn = UIButton(type: .system)
@@ -143,7 +144,7 @@ class ScanViewController: UIViewController, ConnListener {
             banner.heightAnchor.constraint(equalToConstant: 44)
         ])
 
-        // 存储控制行：存储/实时（点击切换，实时标红）/ 撤销 / 结束存档 / 储存发送（四按钮平分宽度）
+        // 存储控制行：查库存 / 存储/实时（点击切换，实时标红）/ 撤销 / 结束存档 / 储存发送（五按钮平分宽度）
         let storageRow = UIStackView()
         storageRow.axis = .horizontal
         storageRow.spacing = 8
@@ -157,6 +158,9 @@ class ScanViewController: UIViewController, ConnListener {
             storageRow.heightAnchor.constraint(equalToConstant: 52)
         ])
 
+        styleBtn(stockBtn, title: "查库存")
+        stockBtn.addTarget(self, action: #selector(stockTapped), for: .touchUpInside)
+        storageRow.addArrangedSubview(stockBtn)
         styleBtn(storageBtn, title: "")
         storageBtn.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
         storageBtn.addTarget(self, action: #selector(storageToggled), for: .touchUpInside)
@@ -170,6 +174,12 @@ class ScanViewController: UIViewController, ConnListener {
         styleBtn(sendFilesBtn, title: "储存发送")
         sendFilesBtn.addTarget(self, action: #selector(sendFilesTapped), for: .touchUpInside)
         storageRow.addArrangedSubview(sendFilesBtn)
+        // 五个按钮平分宽度后每个约 66pt：收紧左右内边距、文字过长时按比例缩小，保证四个字的按钮不截断
+        for b in [stockBtn, storageBtn, undoBtn, finishBtn, sendFilesBtn] {
+            b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 2, bottom: 10, right: 2)
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
+            b.titleLabel?.minimumScaleFactor = 0.7
+        }
 
         // 相机预览区（占据剩余空间；底部约束在统计栏建立后激活——预览区在统计栏上方结束）
         previewView.translatesAutoresizingMaskIntoConstraints = false
@@ -537,6 +547,30 @@ class ScanViewController: UIViewController, ConnListener {
         modeBtn.setTitle(manual ? "模式：手动" : "模式：自动", for: .normal)
         scanBtn.isHidden = !manual
         endSession()
+    }
+
+    // MARK: - 查库存
+    /// 进入查库存界面；在查库存期间关闭本页相机（两个界面不同时占用摄像头），返回后恢复
+    @objc private func stockTapped() {
+        guard presentedViewController == nil else { return }
+        let vc = StockViewController()
+        vc.modalPresentationStyle = .fullScreen
+        setCameraRunning(false)
+        present(vc, animated: true) { [weak self] in self?.setCameraRunning(true) }
+    }
+
+    /// 开关本页相机；关闭时闪光灯同步熄灭（会话停止后闪光灯状态不再保留）
+    private func setCameraRunning(_ on: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if on {
+                if !self.captureSession.isRunning && !self.captureSession.inputs.isEmpty { self.captureSession.startRunning() }
+            } else if self.captureSession.isRunning {
+                self.captureSession.stopRunning()
+                self.torchOn = false
+                DispatchQueue.main.async { self.torchBtn.setTitle("闪光灯 关", for: .normal) }
+            }
+        }
     }
 
     // MARK: - 手动输入 / 配对 / 历史跳转
