@@ -32,6 +32,8 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     private var previewLayer: AVCaptureVideoPreviewLayer?
 
     // MARK: - 状态
+    /// 界面关闭后回调（主界面用它恢复自己的相机）
+    var onDismissed: (() -> Void)?
     /// false=查库存（默认）/ true=查销存
     private var stockSales = false
     private var stockData: BillApi.Stock?
@@ -83,6 +85,8 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         sessionQueue.async { [weak self] in
             if self?.captureSession.isRunning == true { self?.captureSession.stopRunning() }
         }
+        // 离开查库存界面（返回扫条码）：通知主界面恢复相机
+        if isBeingDismissed { onDismissed?() }
     }
 
     override func viewDidLayoutSubviews() {

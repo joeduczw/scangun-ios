@@ -550,13 +550,15 @@ class ScanViewController: UIViewController, ConnListener {
     }
 
     // MARK: - 查库存
-    /// 进入查库存界面；在查库存期间关闭本页相机（两个界面不同时占用摄像头），返回后恢复
+    /// 进入查库存界面；在查库存期间关闭本页相机（两个界面不同时占用摄像头，否则查库存画面会定格），
+    /// 查库存界面关闭后再恢复
     @objc private func stockTapped() {
         guard presentedViewController == nil else { return }
         let vc = StockViewController()
         vc.modalPresentationStyle = .fullScreen
+        vc.onDismissed = { [weak self] in self?.setCameraRunning(true) }
         setCameraRunning(false)
-        present(vc, animated: true) { [weak self] in self?.setCameraRunning(true) }
+        present(vc, animated: true)
     }
 
     /// 开关本页相机；关闭时闪光灯同步熄灭（会话停止后闪光灯状态不再保留）
