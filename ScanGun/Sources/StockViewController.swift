@@ -155,7 +155,6 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         view.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: msgLabel.bottomAnchor, constant: 4),
-            scroll.bottomAnchor.constraint(equalTo: scanBtn.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
@@ -180,6 +179,8 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         scanBtn.translatesAutoresizingMaskIntoConstraints = false
         scanBtn.addTarget(self, action: #selector(scanTapped), for: .touchUpInside)
         view.addSubview(scanBtn)
+        // 滚动区底边贴在扫描按钮上方（扫描按钮加入界面后才能建立这条约束，否则 iOS 26 闪退）
+        scroll.bottomAnchor.constraint(equalTo: scanBtn.topAnchor).isActive = true
         NSLayoutConstraint.activate([
             scanBtn.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             scanBtn.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8),
