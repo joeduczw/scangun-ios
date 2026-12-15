@@ -1,12 +1,17 @@
 import UIKit
 import AVFoundation
+import WebKit
+import Network
 
 /// 查库存界面（对齐安卓版查库存界面）：
-/// - 顶栏：「查库存」「查销存」切换（选中高亮，每次进入回到查库存；切换共用当前货号不重新查询）
-///   + 右上角红底「返回扫条码」
+/// - 顶栏：「查库存」「查销存」「查VIP」切换（只有选中的按钮点亮，每次进入回到查库存；
+///   查库存/查销存切换共用当前货号不重新查询）+ 右上角红底「返回扫条码」
 /// - 摄像头预览框：平时只预览不识别；点击画面弹出手动输入（商品代码联想）
 /// - 销存表（整体缩放到一屏宽）+ 商品图片（两列，只有一张时靠左）
 /// - 底部「扫描」按钮（固定，不随表格和图片滚动）：点按后 5 秒内识别条码并查询，再按可取消
+/// - 查VIP：内嵌主系统「VIP卡资料」网页（占满顶栏以下区域，关闭摄像头），用配对界面保存的部门账号自动登录
+/// - 内网判定：能连通主系统服务器（内网地址）才可用查VIP；连不上时普通部门账户也不能查库存/查销存，
+///   界面显示「请在局域网中打开」，连上后自动恢复（办公室/管理员账户仍可走外网查库存）
 final class StockViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
 
     private let C_MAIN = UIColor(hex: 0x6750A4)
@@ -21,6 +26,7 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     // MARK: - UI
     private let stockModeBtn = UIButton(type: .system)
     private let salesModeBtn = UIButton(type: .system)
+    private let vipModeBtn = UIButton(type: .system)
     private let backBtn = UIButton(type: .system)
     private let scanBox = UIView()
     private let msgLabel = UILabel()
@@ -30,12 +36,50 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     private let noImgLabel = UILabel()
     private let scanBtn = UIButton(type: .system)
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    // 查VIP网页区：网页 + 中央进度提示 + 出错/说明文字 + 网页后退按钮；lanTip=连不上主系统服务器时的提示
+    private let vipBox = UIView()
+    private let vipTip = UILabel()
+    private let vipMsgView = UIView()
+    private let vipMsgTitle = UILabel()
+    private let vipMsgBody = UILabel()
+    private let vipBackBtn = UIButton(type: .system)
+    private let lanTip = UILabel()
+    private lazy var webView: WKWebView = {
+        let cfg = WKWebViewConfiguration()
+        cfg.preferences.javaScriptEnabled = true
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+        return wv
+    }()
+    /// 网络变化监听（WiFi 连上/断开）：重新探测能否连通主系统服务器
+    private let pathMonitor = NWPathMonitor()
 
     // MARK: - 状态
     /// 界面关闭后回调（主界面用它恢复自己的相机）
     var onDismissed: (() -> Void)?
     /// false=查库存（默认）/ true=查销存
     private var stockSales = false
+    /// 查库存界面是否为「查VIP」页
+    private var stockVip = false
+    /// 提示文字是否已隐藏（查询成功后隐藏；切回查库存/查销存界面时据此恢复）
+    private var msgHidden = false
+    /// 能否连通主系统服务器（内网地址）：连不上时查VIP 只显示「请在局域网中打开」，连上后自动恢复
+    private var onLan = BillApi.onInnerNetwork()
+    /// 查VIP登录状态：0=未登录 / 1=登录中 / 2=已登录（本次运行内复用登录会话）/ 3=登录失败
+    private var vipState = 0
+    /// 登录成功后又被退回登录页的连续次数（防止自动重新登录死循环）
+    private var vipRelogin = 0
+    /// 登录及打开 VIP 页期间为 true：网页隐藏、只显示中央提示，VIP 页加载完成后才显示网页
+    private var vipCover = false
+    /// 已登录，正在打开 VIP 页（加载完成后才显示网页）
+    private var vipOpening = false
+    /// 查VIP网页区显示的说明文字（标题、正文）；为 nil 时不显示
+    private var vipMsg: (String, String)?
+    /// 当前是否正处于显示查VIP网页的状态
+    private var vipActive = false
+    /// 是否已有一次连通性探测在排队
+    private var lanProbing = false
     private var stockData: BillApi.Stock?
     /** 手动输入弹窗显示期间：忽略摄像头识别 */
     private var stockManualShowing = false
@@ -72,11 +116,17 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         showMsg("点击下方「扫描」按钮或点击上方画面手动输入", red: false)
         tableView.isHidden = true
         setupActions()
+        applyMode()
+        pathMonitor.pathUpdateHandler = { [weak self] _ in self?.lanChanged() }
+        pathMonitor.start(queue: DispatchQueue(label: "stock_net_monitor"))
+        NotificationCenter.default.addObserver(self, selector: #selector(foregrounded(_:)),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+        lanChanged()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        setupCamera()
+        if !stockVip { setupCamera() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -103,10 +153,16 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         bar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bar)
         styleBtn(stockModeBtn, "查库存", bg: C_MAIN, fg: .white)
-        styleBtn(salesModeBtn, "查销存", bg: C_IDLE, fg: C_TEXT)
+        styleBtn(vipModeBtn, "查VIP", bg: C_IDLE, fg: C_TEXT)
         styleBtn(backBtn, "返回扫条码", bg: C_BACK, fg: .white, size: 15)
+        // 三个模式按钮等宽排满返回按钮左侧：左右内边距收窄，文字过宽时自动缩小字号
+        for b in [stockModeBtn, salesModeBtn, vipModeBtn] {
+            b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+            b.titleLabel?.adjustsFontSizeToFitWidth = true
+        }
         view.addSubview(stockModeBtn)
         view.addSubview(salesModeBtn)
+        view.addSubview(vipModeBtn)
         view.addSubview(backBtn)
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: safe.topAnchor),
@@ -120,7 +176,11 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
             salesModeBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
             salesModeBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
             salesModeBtn.leadingAnchor.constraint(equalTo: stockModeBtn.trailingAnchor, constant: 6),
-            salesModeBtn.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -10),
+            salesModeBtn.widthAnchor.constraint(equalTo: vipModeBtn.widthAnchor),
+            vipModeBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
+            vipModeBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
+            vipModeBtn.leadingAnchor.constraint(equalTo: salesModeBtn.trailingAnchor, constant: 6),
+            vipModeBtn.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -10),
             backBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
             backBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
             backBtn.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8)
@@ -191,6 +251,91 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
             scanBtn.widthAnchor.constraint(equalToConstant: 170),
             scanBtn.heightAnchor.constraint(equalToConstant: 62)
         ])
+
+        // 连不上主系统服务器时的提示（查VIP 任何账户、查库存/查销存普通部门账户）
+        lanTip.text = "请在局域网中打开"
+        lanTip.textColor = C_GRAY
+        lanTip.font = .systemFont(ofSize: 16)
+        lanTip.textAlignment = .center
+        lanTip.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(lanTip)
+        NSLayoutConstraint.activate([
+            lanTip.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 40),
+            lanTip.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            lanTip.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        ])
+
+        // 查VIP网页区：占满顶栏以下区域
+        vipBox.backgroundColor = .white
+        vipBox.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(vipBox)
+        NSLayoutConstraint.activate([
+            vipBox.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            vipBox.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            vipBox.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            vipBox.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        vipBox.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: vipBox.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: vipBox.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: vipBox.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: vipBox.bottomAnchor)
+        ])
+        // 登录/打开期间的中央进度提示（「正在登录…」「正在打开…」）
+        vipTip.textColor = C_GRAY
+        vipTip.font = .systemFont(ofSize: 17)
+        vipTip.textAlignment = .center
+        vipTip.translatesAutoresizingMaskIntoConstraints = false
+        vipBox.addSubview(vipTip)
+        NSLayoutConstraint.activate([
+            vipTip.centerXAnchor.constraint(equalTo: vipBox.centerXAnchor),
+            vipTip.centerYAnchor.constraint(equalTo: vipBox.centerYAnchor)
+        ])
+        // 说明文字（登录失败、未设置部门账号、网页打不开）：标题 + 正文
+        vipMsgView.translatesAutoresizingMaskIntoConstraints = false
+        vipBox.addSubview(vipMsgView)
+        vipMsgTitle.textColor = C_TEXT
+        vipMsgTitle.font = .boldSystemFont(ofSize: 20)
+        vipMsgTitle.textAlignment = .center
+        vipMsgTitle.numberOfLines = 0
+        vipMsgTitle.translatesAutoresizingMaskIntoConstraints = false
+        vipMsgView.addSubview(vipMsgTitle)
+        vipMsgBody.textColor = C_GRAY
+        vipMsgBody.font = .systemFont(ofSize: 15)
+        vipMsgBody.textAlignment = .center
+        vipMsgBody.numberOfLines = 0
+        vipMsgBody.translatesAutoresizingMaskIntoConstraints = false
+        vipMsgView.addSubview(vipMsgBody)
+        NSLayoutConstraint.activate([
+            vipMsgView.centerXAnchor.constraint(equalTo: vipBox.centerXAnchor),
+            vipMsgView.centerYAnchor.constraint(equalTo: vipBox.centerYAnchor),
+            vipMsgView.leadingAnchor.constraint(greaterThanOrEqualTo: vipBox.leadingAnchor, constant: 24),
+            vipMsgView.trailingAnchor.constraint(lessThanOrEqualTo: vipBox.trailingAnchor, constant: -24),
+            vipMsgTitle.topAnchor.constraint(equalTo: vipMsgView.topAnchor),
+            vipMsgTitle.leadingAnchor.constraint(equalTo: vipMsgView.leadingAnchor),
+            vipMsgTitle.trailingAnchor.constraint(equalTo: vipMsgView.trailingAnchor),
+            vipMsgBody.topAnchor.constraint(equalTo: vipMsgTitle.bottomAnchor, constant: 14),
+            vipMsgBody.leadingAnchor.constraint(equalTo: vipMsgView.leadingAnchor),
+            vipMsgBody.trailingAnchor.constraint(equalTo: vipMsgView.trailingAnchor),
+            vipMsgBody.bottomAnchor.constraint(equalTo: vipMsgView.bottomAnchor)
+        ])
+        // 网页后退按钮（相当于安卓的返回键：网页内有历史记录时先退回上一页）
+        vipBackBtn.setTitle("←", for: .normal)
+        vipBackBtn.setTitleColor(.white, for: .normal)
+        vipBackBtn.titleLabel?.font = .boldSystemFont(ofSize: 24)
+        vipBackBtn.backgroundColor = UIColor(hex: 0x6750A4, alpha: 0.85)
+        vipBackBtn.layer.cornerRadius = 22
+        vipBackBtn.translatesAutoresizingMaskIntoConstraints = false
+        vipBackBtn.addTarget(self, action: #selector(vipBackTapped), for: .touchUpInside)
+        vipBox.addSubview(vipBackBtn)
+        NSLayoutConstraint.activate([
+            vipBackBtn.trailingAnchor.constraint(equalTo: vipBox.trailingAnchor, constant: -14),
+            vipBackBtn.bottomAnchor.constraint(equalTo: vipBox.bottomAnchor, constant: -30),
+            vipBackBtn.widthAnchor.constraint(equalToConstant: 44),
+            vipBackBtn.heightAnchor.constraint(equalToConstant: 44)
+        ])
     }
 
     private func styleBtn(_ b: UIButton, _ title: String, bg: UIColor, fg: UIColor, size: CGFloat = 16) {
@@ -206,7 +351,13 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     private func showMsg(_ text: String, red: Bool) {
         msgLabel.text = text
         msgLabel.textColor = red ? C_RED : C_GRAY
+        msgHidden = false
         msgLabel.isHidden = false
+    }
+
+    private func hideMsg() {
+        msgHidden = true
+        msgLabel.isHidden = true
     }
 
     /// 手动排版滚动区内容：表格在上，图片在下（两列；只有一张时靠左，位置与两张图的左图一致）
@@ -252,23 +403,323 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
 // MARK: - 操作与数据
 extension StockViewController {
 
-    /// 查库存 / 查销存切换（共用当前货号的数据，不重新查询）
+    /// 查库存 / 查销存切换（共用当前货号的数据，不重新查询）；从查VIP切回时重新开启摄像头
     @objc private func modeTapped(_ sender: UIButton) {
-        if sender === salesModeBtn { endScanSession() }
-        stockSales = sender === salesModeBtn
+        let sales = sender === salesModeBtn
+        if stockSales == sales && !stockVip { return }
+        let wasVip = stockVip
+        if sales { endScanSession() }
+        stockSales = sales
+        stockVip = false
+        applyMode()
+        if wasVip { restartCamera() }
+    }
+
+    /// 切换到查VIP：隐藏摄像头扫描框、销存表、商品图片和底部「扫描」按钮，网页占满顶栏以下区域
+    @objc private func vipTapped() {
+        guard !stockVip else { return }
+        endScanSession()
+        stockVip = true
         applyMode()
     }
 
+    private func restartCamera() {
+        cameraReady = false
+        if cameraAuthorized { setupCamera() }
+    }
+
+    /// 按当前模式（查库存/查销存/查VIP）和内网连通状态刷新界面：只有选中的按钮点亮；
+    /// 连不上主系统服务器时查VIP 只显示「请在局域网中打开」，查库存/查销存仅普通部门账户受此限制
     private func applyMode() {
-        stockModeBtn.backgroundColor = stockSales ? C_IDLE : C_MAIN
-        stockModeBtn.setTitleColor(stockSales ? C_TEXT : .white, for: .normal)
-        salesModeBtn.backgroundColor = stockSales ? C_MAIN : C_IDLE
-        salesModeBtn.setTitleColor(stockSales ? .white : C_TEXT, for: .normal)
+        stockModeBtn.backgroundColor = (!stockSales && !stockVip) ? C_MAIN : C_IDLE
+        stockModeBtn.setTitleColor((!stockSales && !stockVip) ? .white : C_TEXT, for: .normal)
+        salesModeBtn.backgroundColor = (stockSales && !stockVip) ? C_MAIN : C_IDLE
+        salesModeBtn.setTitleColor((stockSales && !stockVip) ? .white : C_TEXT, for: .normal)
+        vipModeBtn.backgroundColor = stockVip ? C_MAIN : C_IDLE
+        vipModeBtn.setTitleColor(stockVip ? .white : C_TEXT, for: .normal)
+        let blocked = stockBlocked()
+        let showVip = stockVip && onLan
+        let normal = !stockVip && !blocked
+        scanBox.isHidden = !normal
+        scroll.isHidden = !normal
+        scanBtn.isHidden = !normal
+        msgLabel.isHidden = msgHidden || !normal
+        lanTip.isHidden = !(blocked || (stockVip && !onLan))
+        vipBox.isHidden = !showVip
+        if showVip {
+            enterVip()
+        } else {
+            leaveVip()
+        }
         tableView.setData(stockData, sales: stockSales)
         view.setNeedsLayout()
     }
 
-    @objc private func backTapped() { dismiss(animated: true) }
+    /// 连不上主系统服务器时，当前部门账户是否不能查库存/查销存：普通部门（及未配置部门）不能，办公室/管理员可以走外网
+    private func stockBlocked() -> Bool {
+        !onLan && Prefs.shared.deptRole != "all" && Prefs.shared.deptRole != "office"
+    }
+
+    @objc private func backTapped() {
+        hideVipKeyboard()
+        dismiss(animated: true)
+    }
+
+    @objc private func vipBackTapped() {
+        if webView.canGoBack() { webView.goBack() }
+    }
+
+    // MARK: 内网连通性探测
+    /// 排队一次探测（已有探测在排队时不重复）；连不上时每 5 秒重试一次，连上后自动恢复
+    private func scheduleLanCheck(_ delay: Double) {
+        guard !lanProbing else { return }
+        lanProbing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.lanProbe() }
+    }
+
+    private func lanProbe() {
+        BillApi.probeServer { [weak self] lan in
+            guard let self = self else { return }
+            self.lanProbing = false
+            if lan != self.onLan {
+                self.onLan = lan
+                self.applyMode()
+                // 连通状态变化后摄像头可能已被系统中断：非查VIP且未被限制时重新开启
+                if !self.stockVip && !self.stockBlocked() { self.restartCamera() }
+            }
+            if !self.onLan { self.scheduleLanCheck(5) }
+        }
+    }
+
+    /// 网络刚变化时地址可能还没就绪：1 秒后探测一次（探测未通过会自动每 5 秒重试）
+    @objc private func lanChanged() {
+        scheduleLanCheck(1)
+    }
+
+    /// 回到前台：重新探测能否连通主系统服务器
+    @objc private func foregrounded(_ note: Notification) {
+        scheduleLanCheck(0)
+    }
+
+    // MARK: 查VIP：内嵌主系统「VIP卡资料」网页，用配对界面保存的部门账号自动登录
+    /// 主系统登录接口（与主系统登录页表单同一个接口）和 VIP 卡资料页地址
+    private let vipLoginUrl = "http://192.168.1.179:159/index.php/Public/login_do"
+    private let vipPageUrl = "http://192.168.1.179:159/tupiancx/web/vipcard_view/vipcard_view.php"
+
+    /// 进入查VIP页：未登录先自动登录；已登录直接打开；上次登录失败则重试
+    private func enterVip() {
+        if !vipActive {
+            // 刚进入查VIP：关闭摄像头（网页不占用摄像头），首次登录前隐藏网页
+            vipActive = true
+            cameraReady = false
+            sessionQueue.async { [weak self] in
+                if self?.captureSession.isRunning == true { self?.captureSession.stopRunning() }
+            }
+            vipMsg = nil
+            cover(true, "正在打开…")
+        }
+        // 上次登录失败：切回本页时重新尝试登录
+        if vipState == 3 { vipState = 0 }
+        guard !Prefs.shared.deptUser.isEmpty, !Prefs.shared.deptPass.isEmpty else {
+            showVipMsg("未设置部门账号", "请点击右上角「返回扫条码」，再点击底部「重新配对」设置部门账号和密码")
+            return
+        }
+        switch vipState {
+        case 0:
+            vipPostLogin()
+        case 1:
+            cover(true, "正在登录…")   // 登录进行中（例如断网后恢复）：继续等待登录结果
+        case 2 where webView.url?.absoluteString.hasPrefix(vipPageUrl) == true:
+            // 网页里当前就是 VIP 页（从其他模式切回来）：保持原页面不动
+            vipCover = false
+            vipMsg = nil
+            refreshVipCover()
+        default:
+            cover(true, "正在打开…")
+            webView.load(URLRequest(url: URL(string: vipPageUrl)!))
+        }
+    }
+
+    /// 离开查VIP显示状态（切到查库存/查销存、或连不上主系统服务器）：
+    /// 登录被打断的回到未登录状态；收起网页输入框唤起的屏幕虚拟键盘
+    private func leaveVip() {
+        guard vipActive else { return }
+        vipActive = false
+        if vipState == 1 { vipState = 0 }
+        hideVipKeyboard()
+    }
+
+    /// 向主系统登录接口提交部门账号密码（网页接收登录会话 Cookie，登录成功后跳转 VIP 页）
+    private func vipPostLogin() {
+        vipState = 1
+        let body = "name=" + formEncode(Prefs.shared.deptUser) + "&password=" + formEncode(Prefs.shared.deptPass)
+        var req = URLRequest(url: URL(string: vipLoginUrl)!)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body.data(using: .utf8)
+        cover(true, "正在登录…")
+        webView.load(req)
+    }
+
+    /// 表单字段编码（application/x-www-form-urlencoded：空格、&、=、+ 等均转义）
+    private func formEncode(_ s: String) -> String {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove(charactersIn: "+&=?/:;@$,!*'()[]#%\"<>\\")
+        return s.addingPercentEncoding(withAllowedCharacters: set) ?? ""
+    }
+
+    /// 页面加载完成：按落地地址判断登录结果
+    private func onVipPageFinished(_ url: String) {
+        if vipState == 1 && url.contains("login_do") {
+            // 登录接口返回后仍停在登录接口地址 = 主系统拒绝了登录（账号密码错误，或未授权本机登录）
+            vipState = 3
+            showVipMsg("VIP 系统登录失败",
+                       "请先确认部门账号和密码正确。\n仍不能登录时，需在主系统中允许该账号移动端登录，并授权本机设备")
+        } else if vipState == 1 && url.hasPrefix("http") && !url.contains("login_do") {
+            // 登录成功（主系统已跳转到首页）：打开 VIP 页
+            openVipPage()
+        } else if vipState == 2 && url.contains("a=login") {
+            // 已登录状态下被主系统退回登录页（登录过期）：自动重新登录，连续退回 2 次则停止并提示
+            vipState = 0
+            reloginOrFail()
+        }
+    }
+
+    /// 登录成功后打开 VIP 页（不等首页资源全部加载完）
+    private func openVipPage() {
+        vipState = 2
+        vipRelogin = 0
+        vipOpening = true
+        cover(true, "正在打开…")
+        webView.load(URLRequest(url: URL(string: vipPageUrl)!))
+    }
+
+    /// 登录过期后重新登录；连续 2 次仍被退回则停止并提示（防止死循环）
+    private func reloginOrFail() {
+        vipRelogin += 1
+        if vipRelogin > 2 {
+            vipRelogin = 0
+            vipState = 3
+            showVipMsg("VIP 系统登录失败", "请点击「查库存」后再点击「查VIP」重试；仍不行请联系管理员检查主系统登录")
+        } else {
+            vipPostLogin()
+        }
+    }
+
+    /// 登录/打开期间：网页隐藏、中央显示进度提示（避免闪现主系统首页）
+    private func cover(_ on: Bool, _ text: String) {
+        vipCover = on
+        vipTip.text = text
+        vipMsg = nil
+        refreshVipCover()
+    }
+
+    /// 查VIP网页区显示一条提示（代替空白页）
+    private func showVipMsg(_ title: String, _ body: String) {
+        vipCover = false
+        vipMsg = (title, body)
+        refreshVipCover()
+    }
+
+    /// 按当前状态显示：进度提示 / 说明文字 / 网页
+    private func refreshVipCover() {
+        let showMsgText = !vipCover && vipMsg != nil
+        vipTip.isHidden = !vipCover
+        vipMsgView.isHidden = !showMsgText
+        webView.isHidden = vipCover || showMsgText
+        vipBackBtn.isHidden = vipCover || showMsgText || !webView.canGoBack()
+        if let m = vipMsg {
+            vipMsgTitle.text = m.0
+            vipMsgBody.text = m.1
+        }
+    }
+
+    /// 收起查VIP网页输入框唤起的虚拟键盘（切换到其他界面时网页已隐藏，系统不会自动收起）
+    private func hideVipKeyboard() {
+        webView.endEditing(true)
+        webView.evaluateJavaScript("document.activeElement && document.activeElement.blur && document.activeElement.blur()", completionHandler: nil)
+        view.endEditing(true)
+    }
+
+    deinit {
+        pathMonitor.cancel()
+    }
+}
+
+// MARK: - 查VIP网页（加载状态判断 + 网页弹窗）
+extension StockViewController: WKNavigationDelegate, WKUIDelegate {
+
+    /// 开始加载某地址：登录接口受理后跳转到其他地址（主系统首页）= 登录成功，立即打开 VIP 页
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        if mainFrame, let url = navigationAction.request.url?.absoluteString, vipState == 1,
+           url.hasPrefix("http"), !url.contains("login_do") {
+            openVipPage()
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let url = webView.url?.absoluteString else { return }
+        // 落在预期之外的页面且没有 VIP 页正在打开：显示网页（避免一直停在「正在打开…」）
+        if vipCover && vipState == 2 && !vipOpening && !url.hasPrefix(vipPageUrl) {
+            vipCover = false
+        }
+        // 登录后打开的 VIP 页加载完成：显示网页
+        if url.hasPrefix(vipPageUrl) {
+            vipOpening = false
+            if vipCover { vipCover = false }
+        }
+        onVipPageFinished(url)
+        refreshVipCover()
+    }
+
+    /// 主页面打不开（不在店内网、主系统未开机等）
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        mainFrameFailed(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        mainFrameFailed(error)
+    }
+
+    private func mainFrameFailed(_ error: Error) {
+        let e = error as NSError
+        // 本程序主动改为加载其他地址、或离开查VIP时取消加载：不算失败
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+        if e.domain == "WebKitErrorDomain" && e.code == 102 { return }
+        let url = (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? ""
+        if vipState == 2 && (url.hasSuffix("/index.php") || (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.path.hasSuffix("/index.php") == true) {
+            // VIP 页未登录时会跳转到站内不存在的 /index.php = 登录已过期：重新登录
+            vipState = 0
+            reloginOrFail()
+            return
+        }
+        // 回到未登录状态，下次进入重新登录
+        if vipState == 1 { vipState = 0 }
+        vipOpening = false
+        showVipMsg("无法打开 VIP 系统", "请确认本机已连接店内网络，稍后重新点击「查VIP」")
+    }
+
+    /// 网页内的 alert / confirm：用系统弹窗显示（不处理时网页脚本会被挂起）
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        guard presentedViewController == nil else { completionHandler(); return }
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
+        present(a, animated: true)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard presentedViewController == nil else { completionHandler(false); return }
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
+        a.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+        present(a, animated: true)
+    }
 
     /// 点击预览画面：手动输入商品代码查询
     @objc private func boxTapped() { showManualInput() }
@@ -412,6 +863,8 @@ extension StockViewController {
 
     // MARK: 查询与图片
     func queryStock(bc: String?, spdm: String?) {
+        // 连不上主系统服务器时，普通部门账户不能查库存
+        if stockBlocked() { return }
         stockSeq += 1
         let seq = stockSeq
         showMsg("查询中…", red: false)
@@ -423,7 +876,7 @@ extension StockViewController {
                 return
             }
             Beep.ok()
-            self.msgLabel.isHidden = true
+            self.hideMsg()
             self.stockData = st
             self.tableView.setData(st, sales: self.stockSales)
             self.loadImages(st.spdm)
@@ -503,6 +956,7 @@ extension StockViewController {
     func setupActions() {
         stockModeBtn.addTarget(self, action: #selector(modeTapped(_:)), for: .touchUpInside)
         salesModeBtn.addTarget(self, action: #selector(modeTapped(_:)), for: .touchUpInside)
+        vipModeBtn.addTarget(self, action: #selector(vipTapped), for: .touchUpInside)
         backBtn.addTarget(self, action: #selector(backTapped), for: .touchUpInside)
     }
 

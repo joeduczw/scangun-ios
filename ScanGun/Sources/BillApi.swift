@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import Network
 
 /// 单据生成网络模块（对齐安卓 BillApi）：
 /// - 地址与商品验证共用（内部 192.168.1.179:<端口> / 外部 www.joedu.vip:<端口>，端口用配对页「商品验证端口」配置）
@@ -47,7 +48,7 @@ enum BillApi {
     }
 
     /// 是否在店内网（本机任一 IPv4 网卡地址为 192.168.1.x）
-    private static func onInnerNetwork() -> Bool {
+    static func onInnerNetwork() -> Bool {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return false }
         defer { freeifaddrs(ifaddr) }
@@ -64,6 +65,33 @@ enum BillApi {
             }
         }
         return false
+    }
+
+    /// 探测能否连通主系统服务器（内网地址 192.168.1.179:<内部端口>，TCP 连接超时 1.5 秒）：
+    /// 连得上即视为身处店内网（查VIP、普通部门账户的查库存/查销存只在连得上时可用）。回调统一回主线程
+    static func probeServer(_ cb: @escaping (Bool) -> Void) {
+        let p = Prefs.shared.verifyInnerPort
+        let port = (1...65535).contains(p) ? NWEndpoint.Port(rawValue: UInt16(p))! : 171
+        let queue = DispatchQueue(label: "lan_probe")
+        let conn = NWConnection(host: "192.168.1.179", port: port, using: .tcp)
+        // 状态回调与超时定时器都在 queue 上执行，done 不会并发访问
+        var done = false
+        func finish(_ ok: Bool) {
+            guard !done else { return }
+            done = true
+            conn.stateUpdateHandler = nil
+            conn.cancel()
+            DispatchQueue.main.async { cb(ok) }
+        }
+        conn.stateUpdateHandler = { st in
+            switch st {
+            case .ready: finish(true)
+            case .failed, .cancelled: finish(false)
+            default: break
+            }
+        }
+        conn.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 1.5) { finish(false) }
     }
 
     /// POST 表单：智能选路 + 失败自动换地址重试一次。回调统一回主线程，网络/解析失败回调 nil

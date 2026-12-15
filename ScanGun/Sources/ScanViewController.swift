@@ -94,7 +94,22 @@ class ScanViewController: UIViewController, ConnListener {
         ConnectionManager.shared.connect()
         updateBanner()
         renderStats()
+        // 已配对：每次打开 APP 直接显示查库存界面（对齐安卓版），本页相机等查库存界面关闭后再开启
+        autoStockPending = Prefs.shared.isPaired
+        if !autoStockPending { setupCamera() }
     }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if autoStockPending {
+            autoStockPending = false
+            // 本页若已有弹窗（无法在其上再弹出查库存界面）：改为开启本页相机，之后可点「查库存」进入
+            if presentedViewController == nil { openStock(animated: false) } else { resumeCamera() }
+        }
+    }
+
+    /// 启动后是否要自动进入查库存界面（只在本次启动时执行一次；「重新配对」返回本页时不再弹出）
+    private var autoStockPending = false
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -552,13 +567,20 @@ class ScanViewController: UIViewController, ConnListener {
     // MARK: - 查库存
     /// 进入查库存界面；在查库存期间关闭本页相机（两个界面不同时占用摄像头，否则查库存画面会定格），
     /// 查库存界面关闭后再恢复
-    @objc private func stockTapped() {
+    @objc private func stockTapped() { openStock(animated: true) }
+
+    private func openStock(animated: Bool) {
         guard presentedViewController == nil else { return }
         let vc = StockViewController()
         vc.modalPresentationStyle = .fullScreen
-        vc.onDismissed = { [weak self] in self?.setCameraRunning(true) }
+        vc.onDismissed = { [weak self] in self?.resumeCamera() }
         setCameraRunning(false)
-        present(vc, animated: true)
+        present(vc, animated: animated)
+    }
+
+    /// 查库存界面关闭后恢复本页相机（启动时直接进入查库存界面的，本页相机尚未初始化）
+    private func resumeCamera() {
+        if cameraAuthorized { setCameraRunning(true) } else { setupCamera() }
     }
 
     /// 开关本页相机；关闭时闪光灯同步熄灭（会话停止后闪光灯状态不再保留）
