@@ -11,7 +11,7 @@ class ManualInputViewController: UIViewController, UITextFieldDelegate,
     /// 条码输入模式发送（老逻辑：直接按扫码处理）
     var onSendBarcode: ((String) -> Void)?
     /// 商品代码模式发送：构造出的真实条码 + 商品信息三项 + 8 段 SKU（数量为 N 时回调 N 次）
-    var onSendSku: ((_ bc: String, _ product: String, _ sku: String) -> Void)?
+    var onSendSku: ((_ bc: String, _ product: String, _ sku: String, _ info: String) -> Void)?
 
     // MARK: - UI
     private let scroll = UIScrollView()
@@ -450,7 +450,10 @@ class ManualInputViewController: UIViewController, UITextFieldDelegate,
                 .filter { !$0.isEmpty }.joined(separator: "|")
             // 数量 N = 扫 N 次：存储模式写 N 行、发送模式发 N 条
             // （bc 为按 TM 条码方案构造出的真实条码，上传/解析与扫码完全一致）
-            for _ in 0..<qty { self.onSendSku?(sku.bc, product, skuStr) }
+            // 取景框上方显示的商品信息（代码 名称 颜色 尺码，与验证通过时一致）
+            let info = [sku.spdm, sku.spmc, sku.gg1mc, sku.gg2mc]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            for _ in 0..<qty { self.onSendSku?(sku.bc, product, skuStr, info) }
             self.dismiss(animated: true)
         }
     }

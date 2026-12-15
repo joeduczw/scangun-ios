@@ -119,23 +119,26 @@ class ScanViewController: UIViewController, ConnListener {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = previewView.bounds
-        // 取景框手动布局（宽66%、高26%、中心在预览区32%高度处，偏上且完整可见）
+        // 取景框手动布局（宽66%、高24%、顶部在预览区12%高度处，偏上，下方留出扫码结果提示的位置）
         let b = previewView.bounds
         if b.width > 10, b.height > 10 {
             let fw = b.width * 0.66
-            let fh = b.height * 0.26
-            frameBox.frame = CGRect(x: (b.width - fw) / 2, y: b.height * 0.19,
-                                    width: fw, height: fh)
+            let fh = b.height * 0.24
             frameTip.sizeToFit()
+            // 提示框（两行 17pt + 上下 16pt 内边距，约 75pt）居中显示，其上沿 = 预览区高度/2 - 38pt；
+            // 取景框下沿 + 提示文字（12pt 间距 + 一行文字）+ 6pt 间隔必须不超过它，预览区较矮时再上移
+            let limit = b.height / 2 - (38 + 12 + frameTip.bounds.height + 6)
+            let frameTop = min(b.height * 0.12, max(0, limit - fh))
+            frameBox.frame = CGRect(x: (b.width - fw) / 2, y: frameTop,
+                                    width: fw, height: fh)
             frameTip.frame = CGRect(x: (b.width - frameTip.bounds.width) / 2,
-                                    y: b.height * 0.19 + fh + 12,
+                                    y: frameTop + fh + 12,
                                     width: frameTip.bounds.width,
                                     height: frameTip.bounds.height)
             // 商品信息栏：取景框上方 24pt（不紧挨框，显眼且不遮挡取景），
             // 宽度铺满预览区（超长自动缩字号），随取景框一起动态定位
-            let fy = b.height * 0.19
             let fit = verifyInfoLabel.sizeThatFits(CGSize(width: b.width - 20, height: .greatestFiniteMagnitude))
-            verifyInfoLabel.frame = CGRect(x: 10, y: max(0, fy - 24 - fit.height),
+            verifyInfoLabel.frame = CGRect(x: 10, y: max(0, frameTop - 24 - fit.height),
                                            width: b.width - 20, height: fit.height)
         }
     }
@@ -603,8 +606,13 @@ class ScanViewController: UIViewController, ConnListener {
         // 条码输入模式：走扫码同路径（含商品验证——验证开启时先验证，通过才发送/存储，对齐安卓 v28）
         vc.onSendBarcode = { [weak self] bc in self?.onScan(bc, "手动输入") }
         // 商品代码模式：sp_barcode 构造出的真实条码 + 商品信息三项 + 8 段 SKU，数量 N 时回调 N 次
-        vc.onSendSku = { [weak self] bc, product, sku in
-            self?.dispatchScan(bc, "手动输入", product: product, sku: sku)
+        vc.onSendSku = { [weak self] bc, product, sku, info in
+            guard let self = self else { return }
+            // 商品代码模式不经服务端验证，在此更新取景框上方的商品信息栏（显示内容与验证通过时一致）
+            self.verifyInfoLabel.text = info
+            self.verifyInfoLabel.isHidden = false
+            self.scheduleVerifyInfoAutoClear()
+            self.dispatchScan(bc, "手动输入", product: product, sku: sku)
         }
         present(vc, animated: true)
     }
