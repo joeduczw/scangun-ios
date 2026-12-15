@@ -54,6 +54,13 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     }()
     /// 网络变化监听（WiFi 连上/断开）：重新探测能否连通主系统服务器
     private let pathMonitor = NWPathMonitor()
+    /// 主系统登录接口（与主系统登录页表单同一个接口）和 VIP 卡资料页地址
+    private let vipLoginUrl = "http://192.168.1.179:159/index.php/Public/login_do"
+    private let vipPageUrl = "http://192.168.1.179:159/tupiancx/web/vipcard_view/vipcard_view.php"
+
+    deinit {
+        pathMonitor.cancel()
+    }
 
     // MARK: - 状态
     /// 界面关闭后回调（主界面用它恢复自己的相机）
@@ -466,7 +473,7 @@ extension StockViewController {
     }
 
     @objc private func vipBackTapped() {
-        if webView.canGoBack() { webView.goBack() }
+        if webView.canGoBack { webView.goBack() }
     }
 
     // MARK: 内网连通性探测
@@ -502,10 +509,6 @@ extension StockViewController {
     }
 
     // MARK: 查VIP：内嵌主系统「VIP卡资料」网页，用配对界面保存的部门账号自动登录
-    /// 主系统登录接口（与主系统登录页表单同一个接口）和 VIP 卡资料页地址
-    private let vipLoginUrl = "http://192.168.1.179:159/index.php/Public/login_do"
-    private let vipPageUrl = "http://192.168.1.179:159/tupiancx/web/vipcard_view/vipcard_view.php"
-
     /// 进入查VIP页：未登录先自动登录；已登录直接打开；上次登录失败则重试
     private func enterVip() {
         if !vipActive {
@@ -627,7 +630,7 @@ extension StockViewController {
         vipTip.isHidden = !vipCover
         vipMsgView.isHidden = !showMsgText
         webView.isHidden = vipCover || showMsgText
-        vipBackBtn.isHidden = vipCover || showMsgText || !webView.canGoBack()
+        vipBackBtn.isHidden = vipCover || showMsgText || !webView.canGoBack
         if let m = vipMsg {
             vipMsgTitle.text = m.0
             vipMsgBody.text = m.1
@@ -639,10 +642,6 @@ extension StockViewController {
         webView.endEditing(true)
         webView.evaluateJavaScript("document.activeElement && document.activeElement.blur && document.activeElement.blur()", completionHandler: nil)
         view.endEditing(true)
-    }
-
-    deinit {
-        pathMonitor.cancel()
     }
 }
 
