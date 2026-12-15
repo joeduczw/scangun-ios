@@ -28,6 +28,8 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
     private let salesModeBtn = UIButton(type: .system)
     private let vipModeBtn = UIButton(type: .system)
     private let backBtn = UIButton(type: .system)
+    private let modeRow = UIStackView()
+    private let banner = UILabel()
     private let scanBox = UIView()
     private let msgLabel = UILabel()
     private let scroll = UIScrollView()
@@ -124,6 +126,8 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         tableView.isHidden = true
         setupActions()
         applyMode()
+        ConnectionManager.shared.addListener(self)
+        updateBanner()
         pathMonitor.pathUpdateHandler = { [weak self] _ in self?.lanChanged() }
         pathMonitor.start(queue: DispatchQueue(label: "stock_net_monitor"))
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded(_:)),
@@ -159,35 +163,45 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
         bar.backgroundColor = UIColor(hex: 0xF0F0F0)
         bar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bar)
+        // 客户机连接状态栏（与扫条码界面顶部的「已连接客户机」一致，本界面盖住主界面需自带）
+        banner.textColor = .white
+        banner.font = .systemFont(ofSize: 14)
+        banner.textAlignment = .center
+        banner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(banner)
         styleBtn(stockModeBtn, "查库存", bg: C_MAIN, fg: .white)
+        styleBtn(salesModeBtn, "查销存", bg: C_IDLE, fg: C_TEXT)
         styleBtn(vipModeBtn, "查VIP", bg: C_IDLE, fg: C_TEXT)
         styleBtn(backBtn, "返回扫条码", bg: C_BACK, fg: .white, size: 15)
-        // 三个模式按钮等宽排满返回按钮左侧：左右内边距收窄，文字过宽时自动缩小字号
+        // 三个模式按钮放入等宽分布的横向排布容器（与扫条码界面的按钮行同一做法），排满返回按钮左侧；
+        // 左右内边距收窄，文字过宽时自动缩小字号
         for b in [stockModeBtn, salesModeBtn, vipModeBtn] {
-            b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+            b.contentEdgeInsets = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
             b.titleLabel?.adjustsFontSizeToFitWidth = true
+            b.titleLabel?.minimumScaleFactor = 0.7
         }
-        view.addSubview(stockModeBtn)
-        view.addSubview(salesModeBtn)
-        view.addSubview(vipModeBtn)
+        modeRow.axis = .horizontal
+        modeRow.distribution = .fillEqually
+        modeRow.spacing = 6
+        modeRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(modeRow)
+        modeRow.addArrangedSubview(stockModeBtn)
+        modeRow.addArrangedSubview(salesModeBtn)
+        modeRow.addArrangedSubview(vipModeBtn)
         view.addSubview(backBtn)
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: safe.topAnchor),
+            banner.topAnchor.constraint(equalTo: safe.topAnchor),
+            banner.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            banner.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            banner.heightAnchor.constraint(equalToConstant: 44),
+            bar.topAnchor.constraint(equalTo: banner.bottomAnchor),
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bar.heightAnchor.constraint(equalToConstant: 56),
-            stockModeBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
-            stockModeBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
-            stockModeBtn.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 8),
-            stockModeBtn.widthAnchor.constraint(equalTo: salesModeBtn.widthAnchor),
-            salesModeBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
-            salesModeBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
-            salesModeBtn.leadingAnchor.constraint(equalTo: stockModeBtn.trailingAnchor, constant: 6),
-            salesModeBtn.widthAnchor.constraint(equalTo: vipModeBtn.widthAnchor),
-            vipModeBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
-            vipModeBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
-            vipModeBtn.leadingAnchor.constraint(equalTo: salesModeBtn.trailingAnchor, constant: 6),
-            vipModeBtn.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -10),
+            modeRow.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 8),
+            modeRow.trailingAnchor.constraint(equalTo: backBtn.leadingAnchor, constant: -10),
+            modeRow.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
+            modeRow.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
             backBtn.topAnchor.constraint(equalTo: bar.topAnchor, constant: 8),
             backBtn.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: -8),
             backBtn.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8)
@@ -343,6 +357,25 @@ final class StockViewController: UIViewController, AVCaptureMetadataOutputObject
             vipBackBtn.widthAnchor.constraint(equalToConstant: 44),
             vipBackBtn.heightAnchor.constraint(equalToConstant: 44)
         ])
+    }
+
+    /// 顶部客户机连接状态栏（文案、颜色与扫条码界面一致）
+    private func updateBanner() {
+        let cm = ConnectionManager.shared
+        switch true {
+        case !Prefs.shared.isPaired:
+            banner.text = "未配对，请返回扫条码界面重新配对"
+            banner.backgroundColor = UIColor(hex: 0xC62828)
+        case cm.currentState == .connected:
+            banner.text = "已连接：\(cm.pcName)（\(Prefs.shared.host)）"
+            banner.backgroundColor = UIColor(hex: 0x2E7D32)
+        case cm.currentState == .connecting:
+            banner.text = "连接中…"
+            banner.backgroundColor = UIColor(hex: 0xF9A825)
+        default:
+            banner.text = "连接断开，自动重连中…"
+            banner.backgroundColor = UIColor(hex: 0xC62828)
+        }
     }
 
     private func styleBtn(_ b: UIButton, _ title: String, bg: UIColor, fg: UIColor, size: CGFloat = 16) {
@@ -984,4 +1017,10 @@ extension StockViewController: WKNavigationDelegate, WKUIDelegate {
         let titles = imageList.map { $0.title }
         present(StockBigImageViewController(images: images, titles: titles, index: index), animated: true)
     }
+}
+
+/// 客户机连接状态变化时刷新顶部状态栏
+extension StockViewController: ConnListener {
+    func connStateChanged(_ state: ConnectionManager.State) { updateBanner() }
+    func connWelcome(machine: String) { updateBanner() }
 }
